@@ -191,7 +191,14 @@ public sealed class CampusPulseApiTests
         Assert.Equal(HttpStatusCode.Created, attendanceResponse.StatusCode);
         Assert.NotNull(record);
         Assert.Equal("Late", record.Status);
-        Assert.Equal(new[] { record }, attendanceRecords);
+        Assert.NotNull(attendanceRecords);
+        var storedRecord = Assert.Single(attendanceRecords);
+        Assert.Equal(
+            record with { RecordedAtUtc = TruncateToPostgreSqlPrecision(record.RecordedAtUtc) },
+            storedRecord with
+            {
+                RecordedAtUtc = TruncateToPostgreSqlPrecision(storedRecord.RecordedAtUtc)
+            });
         Assert.Equal(HttpStatusCode.Conflict, duplicateResponse.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, invalidResponse.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, emptyStudentIdResponse.StatusCode);
@@ -415,9 +422,12 @@ public sealed class CampusPulseApiTests
         Assert.Equal(0, manualResult.ResolvedAlertCount);
         Assert.Equal(2, manualResult.OpenAlertCount);
         Assert.Equal(2, alerts?.Length);
+        var expectedLastEvaluationAt = TruncateToPostgreSqlPrecision(factory.Clock.GetUtcNow());
         Assert.All(
             alerts!,
-            alert => Assert.Equal(factory.Clock.GetUtcNow(), alert.LastEvaluatedAtUtc));
+            alert => Assert.Equal(
+                expectedLastEvaluationAt,
+                TruncateToPostgreSqlPrecision(alert.LastEvaluatedAtUtc)));
         Assert.All(alerts!, alert => Assert.True(alert.LastEvaluatedAtUtc > manualResult.EvaluatedAtUtc));
     }
 
@@ -1124,4 +1134,7 @@ public sealed class CampusPulseApiTests
             throw;
         }
     }
+
+    private static DateTimeOffset TruncateToPostgreSqlPrecision(DateTimeOffset value) =>
+        value.AddTicks(-(value.Ticks % 10));
 }
