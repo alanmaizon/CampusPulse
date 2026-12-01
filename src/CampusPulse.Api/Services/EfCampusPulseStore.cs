@@ -194,6 +194,10 @@ public sealed class EfCampusPulseStore(CampusPulseDbContext dbContext, TimeProvi
         IReadOnlyCollection<SimulatedActivityImportItem> items,
         CancellationToken cancellationToken)
     {
+        await using var transaction = await CourseTransaction.BeginAsync(
+            dbContext,
+            courseId,
+            cancellationToken);
         if (!await dbContext.Courses.AnyAsync(course => course.Id == courseId, cancellationToken))
         {
             return new SimulatedActivityImportOutcome(SimulatedActivityImportStatus.CourseNotFound);
@@ -221,16 +225,16 @@ public sealed class EfCampusPulseStore(CampusPulseDbContext dbContext, TimeProvi
             .Where(activity => activity.CourseId == courseId)
             .Select(activity => activity.ExternalEventId)
             .ToArrayAsync(cancellationToken);
-        var knownExternalIds = existingExternalIds.ToHashSet(StringComparer.Ordinal);
+        var knownExternalIds = existingExternalIds
+            .Select(externalEventId => externalEventId.Trim())
+            .ToHashSet(StringComparer.Ordinal);
         var imported = new List<LearningActivity>();
-        var skippedCount = 0;
 
         foreach (var item in items)
         {
             var externalEventId = item.ExternalEventId.Trim();
             if (!seenExternalIds.Add(externalEventId) || knownExternalIds.Contains(externalEventId))
             {
-                skippedCount++;
                 continue;
             }
 
@@ -249,10 +253,20 @@ public sealed class EfCampusPulseStore(CampusPulseDbContext dbContext, TimeProvi
             await dbContext.SaveChangesAsync(cancellationToken);
         }
 
+        await transaction.CommitAsync(cancellationToken);
+        var importedEventIds = imported.Select(activity => activity.ExternalEventId).ToArray();
+        var committedImportCount = importedEventIds.Length == 0
+            ? 0
+            : await dbContext.LearningActivities
+                .AsNoTracking()
+                .CountAsync(
+                    activity => activity.CourseId == courseId
+                        && importedEventIds.Contains(activity.ExternalEventId),
+                    cancellationToken);
         return new SimulatedActivityImportOutcome(
             SimulatedActivityImportStatus.Imported,
-            ImportedCount: imported.Count,
-            SkippedCount: skippedCount);
+            ImportedCount: committedImportCount,
+            SkippedCount: items.Count - committedImportCount);
     }
 
     public async Task<IReadOnlyCollection<EngagementAlert>> GetCourseAlertsAsync(
@@ -339,21 +353,26 @@ public sealed class EfCampusPulseStore(CampusPulseDbContext dbContext, TimeProvi
         string recordedBySubject,
         CancellationToken cancellationToken)
     {
-        var supportCase = await SupportCaseQuery()
-            .SingleOrDefaultAsync(existing => existing.Id == supportCaseId, cancellationToken);
-        if (supportCase is null)
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        var recordedAtUtc = timeProvider.GetUtcNow();
+        var updatedCount = await dbContext.SupportCases
+            .Where(supportCase => supportCase.Id == supportCaseId
+                && supportCase.Status != SupportCaseStatus.Closed)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(supportCase => supportCase.UpdatedAtUtc, recordedAtUtc),
+                cancellationToken);
+        if (updatedCount == 0)
         {
-            return new SupportCaseOperationOutcome(SupportCaseOperationStatus.CaseNotFound);
+            return await GetClosedCaseOutcomeAsync(supportCaseId, cancellationToken);
         }
 
-        if (supportCase.Status == SupportCaseStatus.Closed)
-        {
-            return new SupportCaseOperationOutcome(SupportCaseOperationStatus.CaseClosed);
-        }
-
-        var action = supportCase.AddAction(note, recordedBySubject, timeProvider.GetUtcNow());
+        var action = new SupportAction(supportCaseId, note, recordedBySubject, recordedAtUtc);
         dbContext.SupportActions.Add(action);
         await dbContext.SaveChangesAsync(cancellationToken);
+        var supportCase = await SupportCaseQuery()
+            .AsNoTracking()
+            .SingleAsync(existing => existing.Id == supportCaseId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return new SupportCaseOperationOutcome(SupportCaseOperationStatus.Updated, supportCase);
     }
 
@@ -362,20 +381,57 @@ public sealed class EfCampusPulseStore(CampusPulseDbContext dbContext, TimeProvi
         SupportCaseStatus status,
         CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        var updatedAtUtc = timeProvider.GetUtcNow();
+        var updatedCount = await dbContext.SupportCases
+            .Where(supportCase => supportCase.Id == supportCaseId
+                && supportCase.Status != SupportCaseStatus.Closed)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(supportCase => supportCase.Status, status)
+                    .SetProperty(supportCase => supportCase.UpdatedAtUtc, updatedAtUtc),
+                cancellationToken);
+        if (updatedCount == 0)
+        {
+            var currentStatus = await dbContext.SupportCases
+                .AsNoTracking()
+                .Where(supportCase => supportCase.Id == supportCaseId)
+                .Select(supportCase => (SupportCaseStatus?)supportCase.Status)
+                .SingleOrDefaultAsync(cancellationToken);
+            if (currentStatus is null)
+            {
+                return new SupportCaseOperationOutcome(SupportCaseOperationStatus.CaseNotFound);
+            }
+
+            if (currentStatus != SupportCaseStatus.Closed || status != SupportCaseStatus.Closed)
+            {
+                return new SupportCaseOperationOutcome(SupportCaseOperationStatus.CaseClosed);
+            }
+        }
+
         var supportCase = await SupportCaseQuery()
-            .SingleOrDefaultAsync(existing => existing.Id == supportCaseId, cancellationToken);
-        if (supportCase is null)
-        {
-            return new SupportCaseOperationOutcome(SupportCaseOperationStatus.CaseNotFound);
-        }
-
-        if (!supportCase.ChangeStatus(status, timeProvider.GetUtcNow()))
-        {
-            return new SupportCaseOperationOutcome(SupportCaseOperationStatus.CaseClosed);
-        }
-
-        await dbContext.SaveChangesAsync(cancellationToken);
+            .AsNoTracking()
+            .SingleAsync(existing => existing.Id == supportCaseId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return new SupportCaseOperationOutcome(SupportCaseOperationStatus.Updated, supportCase);
+    }
+
+    private async Task<SupportCaseOperationOutcome> GetClosedCaseOutcomeAsync(
+        Guid supportCaseId,
+        CancellationToken cancellationToken)
+    {
+        var currentStatus = await dbContext.SupportCases
+            .AsNoTracking()
+            .Where(supportCase => supportCase.Id == supportCaseId)
+            .Select(supportCase => (SupportCaseStatus?)supportCase.Status)
+            .SingleOrDefaultAsync(cancellationToken);
+        return currentStatus switch
+        {
+            null => new SupportCaseOperationOutcome(SupportCaseOperationStatus.CaseNotFound),
+            SupportCaseStatus.Closed => new SupportCaseOperationOutcome(SupportCaseOperationStatus.CaseClosed),
+            _ => throw new InvalidOperationException(
+                "Support case changed without a matching conditional update.")
+        };
     }
 
     private IQueryable<SupportCase> SupportCaseQuery() =>

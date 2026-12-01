@@ -81,11 +81,25 @@ public sealed class CourseAccessService(CampusPulseDbContext database, TimeProvi
             cancellationToken);
         if (!assignmentExists)
         {
-            database.CourseStaffAssignments.Add(new CourseStaffAssignment(
+            var assignment = new CourseStaffAssignment(
                 courseId,
                 staffSubject,
-                timeProvider.GetUtcNow()));
-            await database.SaveChangesAsync(cancellationToken);
+                timeProvider.GetUtcNow());
+            database.CourseStaffAssignments.Add(assignment);
+            try
+            {
+                await database.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                database.Entry(assignment).State = EntityState.Detached;
+                if (!await database.CourseStaffAssignments.AnyAsync(
+                    existing => existing.CourseId == courseId && existing.StaffSubject == staffSubject,
+                    cancellationToken))
+                {
+                    throw;
+                }
+            }
         }
 
         return true;
@@ -107,7 +121,25 @@ public sealed class CourseAccessService(CampusPulseDbContext database, TimeProvi
         if (assignment is not null)
         {
             database.CourseStaffAssignments.Remove(assignment);
-            await database.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await database.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                database.Entry(assignment).State = EntityState.Detached;
+                if (!await database.Courses.AnyAsync(course => course.Id == courseId, cancellationToken))
+                {
+                    return false;
+                }
+
+                if (await database.CourseStaffAssignments.AnyAsync(
+                    existing => existing.CourseId == courseId && existing.StaffSubject == staffSubject,
+                    cancellationToken))
+                {
+                    throw;
+                }
+            }
         }
 
         return true;

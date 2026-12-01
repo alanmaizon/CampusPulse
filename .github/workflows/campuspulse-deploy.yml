@@ -131,19 +131,71 @@ jobs:
               Authentication__RequireHttpsMetadata=true \
             --output none
 
-      - name: Verify live and ready probes
+      - name: Verify deployed revision image and health
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
         run: |
           set -euo pipefail
-          fqdn="$(az containerapp show \
+          revision="$(az containerapp show \
             --name "$AZURE_CONTAINER_APP_NAME" \
             --resource-group "$AZURE_RESOURCE_GROUP" \
-            --query properties.configuration.ingress.fqdn \
+            --query properties.latestRevisionName \
             --output tsv)"
-          if [ -z "$fqdn" ] || [ "$fqdn" = "null" ]; then
-            echo "::error::The Container App must have external ingress enabled."
+          if [ -z "$revision" ] || [ "$revision" = "null" ]; then
+            echo "::error::The Container App did not report a latest revision."
+            exit 1
+          fi
+          revision_fqdn=""
+          revision_ready=false
+          for attempt in $(seq 1 30); do
+            details="$(az containerapp revision show \
+              --name "$AZURE_CONTAINER_APP_NAME" \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --revision "$revision" \
+              --output json)"
+            revision_image="$(jq -r '.properties.template.containers[0].image // empty' <<< "$details")"
+            provisioning_state="$(jq -r '.properties.provisioningState // empty' <<< "$details")"
+            health_state="$(jq -r '.properties.healthState // empty' <<< "$details")"
+            running_state="$(jq -r '.properties.runningState // empty' <<< "$details")"
+            revision_active="$(jq -r '.properties.active // false' <<< "$details")"
+            replica_count="$(jq -r '.properties.replicas // 0' <<< "$details")"
+            revision_fqdn="$(jq -r '.properties.fqdn // empty' <<< "$details")"
+
+            if [ "$revision_image" != "$IMAGE" ]; then
+              echo "::error::Revision $revision uses image '$revision_image', expected '$IMAGE'."
+              exit 1
+            fi
+            if [ "$provisioning_state" = "Failed" ] \
+              || [ "$health_state" = "Unhealthy" ] \
+              || [ "$running_state" = "Failed" ] \
+              || [ "$running_state" = "Degraded" ]; then
+              echo "::error::Revision $revision failed health checks (provisioning=$provisioning_state, health=$health_state, running=$running_state)."
+              exit 1
+            fi
+            if [ "$provisioning_state" = "Provisioned" ] \
+              && [ "$revision_active" = "true" ] \
+              && [ "$replica_count" -gt 0 ] \
+              && [ -n "$revision_fqdn" ]; then
+              revision_ready=true
+              break
+            fi
+            sleep 10
+          done
+          if [ "$revision_ready" != "true" ]; then
+            echo "::error::Revision $revision did not become active and ready."
             exit 1
           fi
           curl --fail --silent --show-error --retry 30 --retry-delay 10 --retry-connrefused \
-            "https://$fqdn/health/live"
+            "https://$revision_fqdn/health/live"
           curl --fail --silent --show-error --retry 30 --retry-delay 10 --retry-connrefused \
-            "https://$fqdn/health/ready"
+            "https://$revision_fqdn/health/ready"
+          health_state="$(az containerapp revision show \
+            --name "$AZURE_CONTAINER_APP_NAME" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --revision "$revision" \
+            --query properties.healthState \
+            --output tsv)"
+          if [ "$health_state" = "Unhealthy" ]; then
+            echo "::error::Revision $revision became unhealthy during direct health probes."
+            exit 1
+          fi

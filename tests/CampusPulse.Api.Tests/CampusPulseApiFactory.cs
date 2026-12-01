@@ -25,6 +25,19 @@ public sealed class CampusPulseApiFactory : WebApplicationFactory<Program>
     private bool _postgresSchemaCreated;
 
     public TestTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
+    public bool UsesPostgres => _postgresConnectionString is not null;
+
+    public NpgsqlConnection CreatePostgresConnection()
+    {
+        if (_testPostgresConnectionString is null)
+        {
+            throw new InvalidOperationException("The PostgreSQL test schema has not been initialized.");
+        }
+
+        var connection = new NpgsqlConnection(_testPostgresConnectionString);
+        connection.Open();
+        return connection;
+    }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -128,11 +141,24 @@ public sealed class CampusPulseApiFactory : WebApplicationFactory<Program>
 
     public sealed class TestTimeProvider(DateTimeOffset initialTime) : TimeProvider
     {
+        private readonly object _sync = new();
         private DateTimeOffset _currentTime = initialTime;
 
-        public override DateTimeOffset GetUtcNow() => _currentTime;
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_sync)
+            {
+                return _currentTime;
+            }
+        }
 
-        public void Advance(TimeSpan duration) => _currentTime = _currentTime.Add(duration);
+        public void Advance(TimeSpan duration)
+        {
+            lock (_sync)
+            {
+                _currentTime = _currentTime.Add(duration);
+            }
+        }
     }
 
     public sealed class CampusPulseTestAuthHandler(

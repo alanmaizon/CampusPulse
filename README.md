@@ -6,7 +6,7 @@ CampusPulse is a learning project for an education-management API. It brings tog
 
 The .NET 10 API persists students, courses, enrolments, attendance, learning activities, engagement alerts, and adviser support cases in PostgreSQL through Entity Framework Core. Student numbers and course codes are trimmed and unique without regard to case. Attendance and activity records require a student to be enrolled in the course.
 
-Attendance is recorded once per student, course, and session date, using one of `Present`, `Absent`, `Late`, or `Excused`. The simulated learning-activity importer accepts batches of fictional activity events, skips event IDs already imported for that course, and rejects a batch containing an unenrolled student without partially importing it. It is not connected to an external learning-management system.
+Attendance is recorded once per student, course, and session date, using one of `Present`, `Absent`, `Late`, or `Excused`. The simulated learning-activity importer accepts batches of fictional activity events, skips event IDs already imported for that course, and rejects a batch containing an unenrolled student without partially importing it. The canonical route is `POST /api/courses/{courseId}/activities/import/simulated`; the former `/import/simulated-canvas` route remains as a deprecated compatibility alias. Historical activity rows from the earlier importer are returned with the canonical source value `simulation`. The importer is not connected to an external learning-management system.
 
 Engagement evaluation applies two visible rules configured in `appsettings.json`: flag attendance below 75% when at least three non-excused sessions occurred in the last 30 days, and flag no recent activity when an enrolment is at least 14 days old and has no activity in that period. `Present` and `Late` count as attended; `Excused` sessions are excluded. Evaluation refreshes or resolves existing alerts rather than creating duplicate alerts. These alerts are support prompts for adviser review, not automated decisions about students.
 
@@ -84,7 +84,7 @@ Set `CAMPUSPULSE_AUTHORITY`, `CAMPUSPULSE_AUDIENCE`, `CAMPUSPULSE_ROLE_CLAIM_TYP
 
 ## Optional Azure deployment
 
-The manual workflow at `.github/workflows/campuspulse-deploy.yml` builds and tests the API, pushes an immutable commit-tagged image to Azure Container Registry (ACR), updates an existing Azure Container App, and checks its liveness and readiness endpoints. It uses GitHub Actions OIDC for Azure sign-in; it does not store an Azure publish profile or service-principal password. It does not create Azure resources, configure your identity provider, or apply database migrations.
+The manual workflow at `.github/workflows/campuspulse-deploy.yml` builds and tests the API, pushes an immutable commit-tagged image to Azure Container Registry (ACR), updates an existing Azure Container App, and verifies the exact new revision's image, provisioning state, and revision-specific liveness and readiness endpoints. It uses GitHub Actions OIDC for Azure sign-in; it does not store an Azure publish profile or service-principal password. It does not create Azure resources, configure your identity provider, or apply database migrations.
 
 Before using it:
 

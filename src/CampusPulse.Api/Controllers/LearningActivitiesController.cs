@@ -62,6 +62,14 @@ public sealed class LearningActivitiesController(
         };
     }
 
+    [HttpPost("import/simulated-canvas")]
+    [Obsolete("Use the platform-neutral import/simulated route.")]
+    public Task<ActionResult<SimulatedActivityImportResponse>> ImportSimulatedCanvas(
+        Guid courseId,
+        SimulatedActivityImportRequest request,
+        CancellationToken cancellationToken) =>
+        ImportSimulated(courseId, request, cancellationToken);
+
     private static LearningActivityResponse ToResponse(LearningActivity activity) =>
         new(
             activity.Id,
@@ -72,5 +80,7 @@ public sealed class LearningActivitiesController(
             activity.ResourceTitle,
             new DateTimeOffset(activity.OccurredAtUtc, TimeSpan.Zero),
             activity.ImportedAtUtc,
-            activity.Source);
+            activity.Source == LearningActivity.LegacySimulatedCanvasSource
+                ? LearningActivity.SimulationSource
+                : activity.Source);
 }

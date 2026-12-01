@@ -17,6 +17,10 @@ public sealed class EngagementEvaluationService(
         Guid courseId,
         CancellationToken cancellationToken)
     {
+        await using var transaction = await CourseTransaction.BeginAsync(
+            dbContext,
+            courseId,
+            cancellationToken);
         if (!await dbContext.Courses.AnyAsync(course => course.Id == courseId, cancellationToken))
         {
             return null;
@@ -132,6 +136,7 @@ public sealed class EngagementEvaluationService(
 
         var openAlertCount = existingAlerts.Count(alert => alert.Status == EngagementAlertStatus.Open)
             + createdAlertCount;
+        await transaction.CommitAsync(cancellationToken);
         return new EngagementEvaluationOutcome(
             evaluatedAtUtc,
             createdAlertCount,

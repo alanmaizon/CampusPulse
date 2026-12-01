@@ -2,7 +2,10 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using CampusPulse.Api.Contracts;
+using CampusPulse.Api.Data;
+using CampusPulse.Api.Models;
 using CampusPulse.Api.Services;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace CampusPulse.Api.Tests;
@@ -289,6 +292,135 @@ public sealed class CampusPulseApiTests
         Assert.All(activities!, activity => Assert.Equal("simulation", activity.Source));
     }
 
+    [PostgreSqlFact]
+    public async Task SimulatedActivityImport_OverlappingBatchesCommitBothDistinctEvents()
+    {
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        var (student, course, _) = await CreateTriggeredAlertsAsync(factory, client, evaluateManually: false);
+        await InstallDelayTriggerAsync(
+            factory,
+            "activity_import_delay",
+            "LearningActivities",
+            "activity_import_delay_trigger",
+            "INSERT",
+            0.5);
+
+        var importPath = $"/api/courses/{course.Id}/activities/import/simulated";
+        var firstTask = RunTogetherAsync(
+            () => client.PostAsJsonAsync(importPath, ImportRequest(student.Id, "event-shared", "event-first")),
+            () => client.PostAsJsonAsync(importPath, ImportRequest(student.Id, "event-shared", "event-second")));
+        var responses = await firstTask;
+        var results = await Task.WhenAll(
+            responses[0].Content.ReadFromJsonAsync<SimulatedActivityImportResponse>(),
+            responses[1].Content.ReadFromJsonAsync<SimulatedActivityImportResponse>());
+        var activities = await client.GetFromJsonAsync<LearningActivityResponse[]>(
+            $"/api/courses/{course.Id}/activities");
+
+        Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+        Assert.All(results, result => Assert.NotNull(result));
+        Assert.Equal(3, results.Sum(result => result!.ImportedCount));
+        Assert.Equal(1, results.Sum(result => result!.SkippedCount));
+        Assert.Equal(3, activities?.Length);
+    }
+
+    [Fact]
+    public async Task SimulatedActivityImport_LegacyRouteAndHistoricalSourceRemainCompatible()
+    {
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        var studentResponse = await client.PostAsJsonAsync("/api/students", new CreateStudentRequest
+        {
+            StudentNumber = "SYN-LEGACY-001",
+            FirstName = "Jordan",
+            LastName = "Example"
+        });
+        var courseResponse = await client.PostAsJsonAsync("/api/courses", new CreateCourseRequest
+        {
+            Code = "CS-LEGACY-101",
+            Title = "Legacy Import"
+        });
+        var student = await studentResponse.Content.ReadFromJsonAsync<StudentResponse>();
+        var course = await courseResponse.Content.ReadFromJsonAsync<CourseResponse>();
+        Assert.NotNull(student);
+        Assert.NotNull(course);
+        Assert.Equal(
+            HttpStatusCode.Created,
+            (await client.PostAsync($"/api/courses/{course.Id}/students/{student.Id}", content: null)).StatusCode);
+
+        var canonicalPath = $"/api/courses/{course.Id}/activities/import/simulated";
+        var legacyPath = $"/api/courses/{course.Id}/activities/import/simulated-canvas";
+        var canonicalResponse = await client.PostAsJsonAsync(
+            canonicalPath,
+            ImportRequest(student.Id, "previously-imported-event"));
+        Assert.Equal(HttpStatusCode.OK, canonicalResponse.StatusCode);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var database = scope.ServiceProvider.GetRequiredService<CampusPulseDbContext>();
+            await database.LearningActivities
+                .Where(activity => activity.CourseId == course.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(
+                    activity => activity.Source,
+                    LearningActivity.LegacySimulatedCanvasSource));
+        }
+
+        var legacyResponse = await client.PostAsJsonAsync(
+            legacyPath,
+            ImportRequest(student.Id, "previously-imported-event", "new-legacy-route-event"));
+        var legacySummary = await legacyResponse.Content.ReadFromJsonAsync<SimulatedActivityImportResponse>();
+        var activities = await client.GetFromJsonAsync<LearningActivityResponse[]>(
+            $"/api/courses/{course.Id}/activities");
+
+        Assert.Equal(HttpStatusCode.OK, legacyResponse.StatusCode);
+        Assert.NotNull(legacySummary);
+        Assert.Equal("simulation", legacySummary.Source);
+        Assert.Equal(1, legacySummary.ImportedCount);
+        Assert.Equal(1, legacySummary.SkippedCount);
+        Assert.Equal(2, activities?.Length);
+        Assert.All(activities!, activity => Assert.Equal("simulation", activity.Source));
+    }
+
+    [PostgreSqlFact]
+    public async Task EngagementEvaluation_ConcurrentRunsCreateAlertsOnceAndKeepLatestTimestamp()
+    {
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        var (_, course, _) = await CreateTriggeredAlertsAsync(factory, client, evaluateManually: false);
+        await InstallDelayTriggerAsync(
+            factory,
+            "engagement_insert_delay",
+            "EngagementAlerts",
+            "engagement_insert_delay_trigger",
+            "INSERT",
+            1);
+
+        var evaluationPath = $"/api/courses/{course.Id}/engagement/evaluate";
+        var manualTask = Task.Run(() => client.PostAsync(evaluationPath, content: null));
+        await WaitForSequenceAsync(factory, "engagement_insert_delay");
+        factory.Clock.Advance(TimeSpan.FromMinutes(1));
+        var worker = factory.Services.GetRequiredService<EngagementEvaluationWorker>();
+        var scheduledTask = Task.Run(() => worker.EvaluateAllCoursesAsync(CancellationToken.None));
+
+        var manualResponse = await manualTask;
+        await scheduledTask;
+        var manualResult = await manualResponse.Content.ReadFromJsonAsync<EngagementEvaluationResponse>();
+        var alerts = await client.GetFromJsonAsync<EngagementAlertResponse[]>(
+            $"/api/courses/{course.Id}/alerts");
+
+        Assert.Equal(HttpStatusCode.OK, manualResponse.StatusCode);
+        Assert.NotNull(manualResult);
+        Assert.Equal(2, manualResult.CreatedAlertCount);
+        Assert.Equal(0, manualResult.ReopenedAlertCount);
+        Assert.Equal(0, manualResult.ResolvedAlertCount);
+        Assert.Equal(2, manualResult.OpenAlertCount);
+        Assert.Equal(2, alerts?.Length);
+        Assert.All(
+            alerts!,
+            alert => Assert.Equal(factory.Clock.GetUtcNow(), alert.LastEvaluatedAtUtc));
+        Assert.All(alerts!, alert => Assert.True(alert.LastEvaluatedAtUtc > manualResult.EvaluatedAtUtc));
+    }
+
     [Fact]
     public async Task EngagementEvaluation_CreatesResolvesAndReusesRuleAlerts()
     {
@@ -535,6 +667,12 @@ public sealed class CampusPulseApiTests
         var closeResponse = await client.PatchAsJsonAsync(
             $"/api/support-cases/{createdCase.Id}/status",
             new UpdateSupportCaseStatusRequest { Status = "Closed" });
+        var closedCase = await closeResponse.Content.ReadFromJsonAsync<SupportCaseResponse>();
+        factory.Clock.Advance(TimeSpan.FromHours(1));
+        var repeatedCloseResponse = await client.PatchAsJsonAsync(
+            $"/api/support-cases/{createdCase.Id}/status",
+            new UpdateSupportCaseStatusRequest { Status = "Closed" });
+        var repeatedClosedCase = await repeatedCloseResponse.Content.ReadFromJsonAsync<SupportCaseResponse>();
         var closedActionResponse = await client.PostAsJsonAsync(
             $"/api/support-cases/{createdCase.Id}/actions",
             new AddSupportActionRequest { Note = "This should not be recorded." });
@@ -546,12 +684,75 @@ public sealed class CampusPulseApiTests
 
         Assert.Equal(HttpStatusCode.OK, inProgressResponse.StatusCode);
         Assert.Equal(HttpStatusCode.OK, closeResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, repeatedCloseResponse.StatusCode);
+        Assert.NotNull(closedCase);
+        Assert.NotNull(repeatedClosedCase);
+        Assert.Equal(closedCase.UpdatedAtUtc, repeatedClosedCase.UpdatedAtUtc);
         Assert.Equal(HttpStatusCode.Conflict, closedActionResponse.StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, reopenResponse.StatusCode);
         Assert.NotNull(listedCases);
         var listedCase = Assert.Single(listedCases);
         Assert.Equal("Closed", listedCase.Status);
         Assert.Single(listedCase.Actions);
+    }
+
+    [Fact]
+    public async Task SupportCase_StaleNoteAndStatusWritesConflictAfterClosure()
+    {
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        var (_, _, alerts) = await CreateTriggeredAlertsAsync(factory, client);
+        var alert = Assert.Single(alerts, item => item.RuleCode == "low-attendance");
+        var createResponse = await client.PostAsJsonAsync(
+            $"/api/alerts/{alert.Id}/support-cases",
+            new CreateSupportCaseRequest { Summary = "Synthetic support case." });
+        var createdCase = await createResponse.Content.ReadFromJsonAsync<SupportCaseResponse>();
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        Assert.NotNull(createdCase);
+        var existingNoteResponse = await client.PostAsJsonAsync(
+            $"/api/support-cases/{createdCase.Id}/actions",
+            new AddSupportActionRequest { Note = "Recorded before closure." });
+        Assert.Equal(HttpStatusCode.OK, existingNoteResponse.StatusCode);
+
+        using var staleScope = factory.Services.CreateScope();
+        using var closeScope = factory.Services.CreateScope();
+        var staleStore = staleScope.ServiceProvider.GetRequiredService<ICampusPulseStore>();
+        var closeStore = closeScope.ServiceProvider.GetRequiredService<ICampusPulseStore>();
+        var staleCase = await staleStore.GetSupportCaseAsync(createdCase.Id, CancellationToken.None);
+        Assert.NotNull(staleCase);
+        Assert.Equal(SupportCaseStatus.Open, staleCase.Status);
+
+        var closeOutcome = await closeStore.UpdateSupportCaseStatusAsync(
+            createdCase.Id,
+            SupportCaseStatus.Closed,
+            CancellationToken.None);
+        var staleNoteOutcome = await staleStore.AddSupportActionAsync(
+            createdCase.Id,
+            "Stale note must not be stored.",
+            "test-adviser",
+            CancellationToken.None);
+        var staleStatusOutcome = await staleStore.UpdateSupportCaseStatusAsync(
+            createdCase.Id,
+            SupportCaseStatus.InProgress,
+            CancellationToken.None);
+        var noteResponse = await client.PostAsJsonAsync(
+            $"/api/support-cases/{createdCase.Id}/actions",
+            new AddSupportActionRequest { Note = "A later note must be rejected." });
+        var statusResponse = await client.PatchAsJsonAsync(
+            $"/api/support-cases/{createdCase.Id}/status",
+            new UpdateSupportCaseStatusRequest { Status = "InProgress" });
+        var currentCase = await client.GetFromJsonAsync<SupportCaseResponse>(
+            $"/api/support-cases/{createdCase.Id}");
+
+        Assert.Equal(SupportCaseOperationStatus.Updated, closeOutcome.Status);
+        Assert.Equal(SupportCaseOperationStatus.CaseClosed, staleNoteOutcome.Status);
+        Assert.Equal(SupportCaseOperationStatus.CaseClosed, staleStatusOutcome.Status);
+        Assert.Equal(HttpStatusCode.Conflict, noteResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, statusResponse.StatusCode);
+        Assert.NotNull(currentCase);
+        Assert.Equal("Closed", currentCase.Status);
+        var existingNote = Assert.Single(currentCase.Actions);
+        Assert.Equal("Recorded before closure.", existingNote.Note);
     }
 
     [Fact]
@@ -639,6 +840,66 @@ public sealed class CampusPulseApiTests
         var revokedCourseResponse = await staff.GetAsync($"/api/courses/{firstCourse.Id}");
         Assert.Equal(HttpStatusCode.NoContent, revokeResponse.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, revokedCourseResponse.StatusCode);
+    }
+
+    [PostgreSqlFact]
+    public async Task CourseStaffAssignment_ConcurrentGrantsAndRevocationsAreIdempotent()
+    {
+        using var factory = CreateFactory();
+        using var administrator = factory.CreateClient();
+        var courseResponse = await administrator.PostAsJsonAsync("/api/courses", new CreateCourseRequest
+        {
+            Code = "CS-CONCURRENT-ASSIGN",
+            Title = "Concurrent assignment"
+        });
+        var course = await courseResponse.Content.ReadFromJsonAsync<CourseResponse>();
+        Assert.Equal(HttpStatusCode.Created, courseResponse.StatusCode);
+        Assert.NotNull(course);
+
+        await InstallDelayTriggerAsync(
+            factory,
+            "assignment_insert_delay",
+            "CourseStaffAssignments",
+            "assignment_insert_delay_trigger",
+            "INSERT",
+            0.5);
+        var assignmentPath = $"/api/courses/{course.Id}/staff-assignments/adviser-concurrent";
+        var grantResponses = await RunTogetherAsync(
+            () => administrator.PutAsync(assignmentPath, content: null),
+            () => administrator.PutAsync(assignmentPath, content: null));
+        Assert.All(grantResponses, response => Assert.Equal(HttpStatusCode.NoContent, response.StatusCode));
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var database = scope.ServiceProvider.GetRequiredService<CampusPulseDbContext>();
+            Assert.Equal(1, await database.CourseStaffAssignments.CountAsync(
+                assignment => assignment.CourseId == course.Id
+                    && assignment.StaffSubject == "adviser-concurrent"));
+        }
+
+        await InstallDelayTriggerAsync(
+            factory,
+            "assignment_delete_delay",
+            "CourseStaffAssignments",
+            "assignment_delete_delay_trigger",
+            "DELETE",
+            0.5);
+        var revokeResponses = await RunTogetherAsync(
+            () => administrator.DeleteAsync(assignmentPath),
+            () => administrator.DeleteAsync(assignmentPath));
+        Assert.All(revokeResponses, response => Assert.Equal(HttpStatusCode.NoContent, response.StatusCode));
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var database = scope.ServiceProvider.GetRequiredService<CampusPulseDbContext>();
+            Assert.Equal(0, await database.CourseStaffAssignments.CountAsync(
+                assignment => assignment.CourseId == course.Id
+                    && assignment.StaffSubject == "adviser-concurrent"));
+        }
+
+        var missingCoursePath = $"/api/courses/{Guid.NewGuid()}/staff-assignments/adviser-concurrent";
+        Assert.Equal(HttpStatusCode.NotFound, (await administrator.PutAsync(missingCoursePath, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await administrator.DeleteAsync(missingCoursePath)).StatusCode);
     }
 
     [Fact]
@@ -755,6 +1016,98 @@ public sealed class CampusPulseApiTests
             $"/api/courses/{course.Id}/alerts");
         Assert.NotNull(alerts);
         return (student, course, alerts);
+    }
+
+    private static SimulatedActivityImportRequest ImportRequest(Guid studentId, params string[] externalEventIds) =>
+        new()
+        {
+            Events = externalEventIds
+                .Select((externalEventId, index) => new SimulatedActivityRequest
+                {
+                    StudentId = studentId,
+                    ExternalEventId = externalEventId,
+                    ActivityType = "page_view",
+                    OccurredAtUtc = DateTimeOffset.UtcNow.AddSeconds(index)
+                })
+                .ToList()
+        };
+
+    private static async Task<T[]> RunTogetherAsync<T>(params Func<Task<T>>[] operations)
+    {
+        using var ready = new CountdownEvent(operations.Length);
+        var start = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = operations.Select(operation => Task.Run(async () =>
+        {
+            ready.Signal();
+            await start.Task;
+            return await operation();
+        })).ToArray();
+
+        var allReady = ready.Wait(TimeSpan.FromSeconds(10));
+        start.SetResult(true);
+        Assert.True(allReady, "Concurrent test operations did not reach the start barrier.");
+        return await Task.WhenAll(tasks);
+    }
+
+    private static async Task InstallDelayTriggerAsync(
+        CampusPulseApiFactory factory,
+        string sequenceName,
+        string tableName,
+        string triggerName,
+        string operation,
+        double delaySeconds)
+    {
+        await using var connection = factory.CreatePostgresConnection();
+        await ExecutePostgresCommandAsync(connection, $"CREATE SEQUENCE {sequenceName} START 1");
+        await ExecutePostgresCommandAsync(
+            connection,
+            $"""
+            CREATE FUNCTION {triggerName}_function() RETURNS trigger
+            LANGUAGE plpgsql
+            AS $body$
+            BEGIN
+                PERFORM nextval('{sequenceName}');
+                PERFORM pg_sleep({delaySeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)});
+                IF TG_OP = 'DELETE' THEN
+                    RETURN OLD;
+                END IF;
+                RETURN NEW;
+            END
+            $body$
+            """);
+        await ExecutePostgresCommandAsync(
+            connection,
+            $"""
+            CREATE TRIGGER {triggerName}
+            BEFORE {operation} ON "{tableName}"
+            FOR EACH ROW EXECUTE FUNCTION {triggerName}_function()
+            """);
+    }
+
+    private static async Task ExecutePostgresCommandAsync(Npgsql.NpgsqlConnection connection, string sql)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task WaitForSequenceAsync(CampusPulseApiFactory factory, string sequenceName)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            await using var connection = factory.CreatePostgresConnection();
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"SELECT is_called FROM {sequenceName}";
+            if (await command.ExecuteScalarAsync() is true)
+            {
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(10));
+        }
+
+        Assert.Fail($"The {sequenceName} trigger did not run before the timeout.");
     }
 
     private static CampusPulseApiFactory CreateFactory()

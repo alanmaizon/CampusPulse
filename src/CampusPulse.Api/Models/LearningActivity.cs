@@ -2,6 +2,7 @@ namespace CampusPulse.Api.Models;
 
 public sealed class LearningActivity
 {
+    public const string LegacySimulatedCanvasSource = "canvas-simulation";
     public const string SimulationSource = "simulation";
 
     private LearningActivity()

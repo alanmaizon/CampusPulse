@@ -41,6 +41,11 @@ public sealed class SupportCase
             return false;
         }
 
+        if (Status == SupportCaseStatus.Closed)
+        {
+            return true;
+        }
+
         Status = status;
         UpdatedAtUtc = updatedAtUtc;
         return true;
