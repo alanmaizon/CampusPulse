@@ -2,7 +2,7 @@ namespace CampusPulse.Api.Models;
 
 public sealed class LearningActivity
 {
-    public const string SimulatedCanvasSource = "canvas-simulation";
+    public const string SimulationSource = "simulation";
 
     private LearningActivity()
     {
@@ -34,6 +34,6 @@ public sealed class LearningActivity
     public string? ResourceTitle { get; private set; }
     public DateTime OccurredAtUtc { get; private set; }
     public DateTimeOffset ImportedAtUtc { get; private set; }
-    public string Source { get; private set; } = SimulatedCanvasSource;
+    public string Source { get; private set; } = SimulationSource;
     public Enrollment Enrollment { get; private set; } = null!;
 }

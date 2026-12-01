@@ -28,9 +28,9 @@ public interface ICampusPulseStore
     Task<IReadOnlyCollection<LearningActivity>> GetCourseActivitiesAsync(
         Guid courseId,
         CancellationToken cancellationToken);
-    Task<CanvasActivityImportOutcome> ImportCanvasSimulationAsync(
+    Task<SimulatedActivityImportOutcome> ImportSimulatedActivitiesAsync(
         Guid courseId,
-        IReadOnlyCollection<CanvasActivityImportItem> items,
+        IReadOnlyCollection<SimulatedActivityImportItem> items,
         CancellationToken cancellationToken);
     Task<IReadOnlyCollection<EngagementAlert>> GetCourseAlertsAsync(
         Guid courseId,
@@ -76,22 +76,22 @@ public enum AttendanceCreateResult
 
 public sealed record AttendanceCreateOutcome(AttendanceCreateResult Result, AttendanceRecord? Record = null);
 
-public sealed record CanvasActivityImportItem(
+public sealed record SimulatedActivityImportItem(
     Guid StudentId,
     string ExternalEventId,
     string ActivityType,
     string? ResourceTitle,
     DateTimeOffset OccurredAtUtc);
 
-public enum CanvasActivityImportStatus
+public enum SimulatedActivityImportStatus
 {
     Imported,
     CourseNotFound,
     StudentNotEnrolled
 }
 
-public sealed record CanvasActivityImportOutcome(
-    CanvasActivityImportStatus Status,
+public sealed record SimulatedActivityImportOutcome(
+    SimulatedActivityImportStatus Status,
     int ImportedCount = 0,
     int SkippedCount = 0,
     Guid? StudentId = null);

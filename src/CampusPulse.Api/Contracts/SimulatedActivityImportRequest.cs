@@ -2,15 +2,15 @@ using System.ComponentModel.DataAnnotations;
 
 namespace CampusPulse.Api.Contracts;
 
-public sealed class SimulatedCanvasImportRequest
+public sealed class SimulatedActivityImportRequest
 {
     [Required]
     [MinLength(1)]
     [MaxLength(500)]
-    public List<SimulatedCanvasActivityRequest> Events { get; init; } = [];
+    public List<SimulatedActivityRequest> Events { get; init; } = [];
 }
 
-public sealed class SimulatedCanvasActivityRequest
+public sealed class SimulatedActivityRequest
 {
     [Required]
     [NotEmptyGuid]

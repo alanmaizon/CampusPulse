@@ -189,14 +189,14 @@ public sealed class EfCampusPulseStore(CampusPulseDbContext dbContext, TimeProvi
             .Where(activity => activity.CourseId == courseId)
             .ToArrayAsync(cancellationToken);
 
-    public async Task<CanvasActivityImportOutcome> ImportCanvasSimulationAsync(
+    public async Task<SimulatedActivityImportOutcome> ImportSimulatedActivitiesAsync(
         Guid courseId,
-        IReadOnlyCollection<CanvasActivityImportItem> items,
+        IReadOnlyCollection<SimulatedActivityImportItem> items,
         CancellationToken cancellationToken)
     {
         if (!await dbContext.Courses.AnyAsync(course => course.Id == courseId, cancellationToken))
         {
-            return new CanvasActivityImportOutcome(CanvasActivityImportStatus.CourseNotFound);
+            return new SimulatedActivityImportOutcome(SimulatedActivityImportStatus.CourseNotFound);
         }
 
         var requestedStudentIds = items.Select(item => item.StudentId).Distinct().ToArray();
@@ -211,8 +211,8 @@ public sealed class EfCampusPulseStore(CampusPulseDbContext dbContext, TimeProvi
             .FirstOrDefault();
         if (unenrolledStudentId.HasValue)
         {
-            return new CanvasActivityImportOutcome(
-                CanvasActivityImportStatus.StudentNotEnrolled,
+            return new SimulatedActivityImportOutcome(
+                SimulatedActivityImportStatus.StudentNotEnrolled,
                 StudentId: unenrolledStudentId.Value);
         }
 
@@ -249,8 +249,8 @@ public sealed class EfCampusPulseStore(CampusPulseDbContext dbContext, TimeProvi
             await dbContext.SaveChangesAsync(cancellationToken);
         }
 
-        return new CanvasActivityImportOutcome(
-            CanvasActivityImportStatus.Imported,
+        return new SimulatedActivityImportOutcome(
+            SimulatedActivityImportStatus.Imported,
             ImportedCount: imported.Count,
             SkippedCount: skippedCount);
     }

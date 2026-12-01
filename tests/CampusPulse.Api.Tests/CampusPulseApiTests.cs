@@ -195,7 +195,7 @@ public sealed class CampusPulseApiTests
     }
 
     [Fact]
-    public async Task SimulatedCanvasImport_IsIdempotentAndRejectsUnenrolledStudentsAtomically()
+    public async Task SimulatedActivityImport_IsIdempotentAndRejectsUnenrolledStudentsAtomically()
     {
         using var factory = CreateFactory();
         using var client = factory.CreateClient();
@@ -225,12 +225,12 @@ public sealed class CampusPulseApiTests
         Assert.NotNull(course);
         await client.PostAsync($"/api/courses/{course.Id}/students/{student.Id}", content: null);
 
-        var importPath = $"/api/courses/{course.Id}/activities/import/simulated-canvas";
-        var request = new SimulatedCanvasImportRequest
+        var importPath = $"/api/courses/{course.Id}/activities/import/simulated";
+        var request = new SimulatedActivityImportRequest
         {
             Events =
             [
-                new SimulatedCanvasActivityRequest
+                new SimulatedActivityRequest
                 {
                     StudentId = student.Id,
                     ExternalEventId = "synthetic-event-001",
@@ -238,7 +238,7 @@ public sealed class CampusPulseApiTests
                     ResourceTitle = "Week 1 notes",
                     OccurredAtUtc = DateTimeOffset.UtcNow.AddDays(-2)
                 },
-                new SimulatedCanvasActivityRequest
+                new SimulatedActivityRequest
                 {
                     StudentId = student.Id,
                     ExternalEventId = "synthetic-event-002",
@@ -249,21 +249,21 @@ public sealed class CampusPulseApiTests
             ]
         };
         var importResponse = await client.PostAsJsonAsync(importPath, request);
-        var importSummary = await importResponse.Content.ReadFromJsonAsync<SimulatedCanvasImportResponse>();
+        var importSummary = await importResponse.Content.ReadFromJsonAsync<SimulatedActivityImportResponse>();
         var repeatedResponse = await client.PostAsJsonAsync(importPath, request);
-        var repeatedSummary = await repeatedResponse.Content.ReadFromJsonAsync<SimulatedCanvasImportResponse>();
-        var invalidBatchResponse = await client.PostAsJsonAsync(importPath, new SimulatedCanvasImportRequest
+        var repeatedSummary = await repeatedResponse.Content.ReadFromJsonAsync<SimulatedActivityImportResponse>();
+        var invalidBatchResponse = await client.PostAsJsonAsync(importPath, new SimulatedActivityImportRequest
         {
             Events =
             [
-                new SimulatedCanvasActivityRequest
+                new SimulatedActivityRequest
                 {
                     StudentId = student.Id,
                     ExternalEventId = "synthetic-event-003",
                     ActivityType = "page_view",
                     OccurredAtUtc = DateTimeOffset.UtcNow
                 },
-                new SimulatedCanvasActivityRequest
+                new SimulatedActivityRequest
                 {
                     StudentId = outsider.Id,
                     ExternalEventId = "synthetic-event-004",
@@ -277,7 +277,7 @@ public sealed class CampusPulseApiTests
 
         Assert.Equal(HttpStatusCode.OK, importResponse.StatusCode);
         Assert.NotNull(importSummary);
-        Assert.Equal("canvas-simulation", importSummary.Source);
+        Assert.Equal("simulation", importSummary.Source);
         Assert.Equal(2, importSummary.ImportedCount);
         Assert.Equal(0, importSummary.SkippedCount);
         Assert.Equal(HttpStatusCode.OK, repeatedResponse.StatusCode);
@@ -286,7 +286,7 @@ public sealed class CampusPulseApiTests
         Assert.Equal(2, repeatedSummary.SkippedCount);
         Assert.Equal(HttpStatusCode.Conflict, invalidBatchResponse.StatusCode);
         Assert.Equal(2, activities?.Length);
-        Assert.All(activities!, activity => Assert.Equal("canvas-simulation", activity.Source));
+        Assert.All(activities!, activity => Assert.Equal("simulation", activity.Source));
     }
 
     [Fact]
@@ -325,12 +325,12 @@ public sealed class CampusPulseApiTests
         }
 
         var importResponse = await client.PostAsJsonAsync(
-            $"/api/courses/{course.Id}/activities/import/simulated-canvas",
-            new SimulatedCanvasImportRequest
+            $"/api/courses/{course.Id}/activities/import/simulated",
+            new SimulatedActivityImportRequest
             {
                 Events =
                 [
-                    new SimulatedCanvasActivityRequest
+                    new SimulatedActivityRequest
                     {
                         StudentId = student.Id,
                         ExternalEventId = "synthetic-recent-activity",

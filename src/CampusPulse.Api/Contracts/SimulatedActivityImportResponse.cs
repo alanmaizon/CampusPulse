@@ -1,6 +1,6 @@
 namespace CampusPulse.Api.Contracts;
 
-public sealed record SimulatedCanvasImportResponse(
+public sealed record SimulatedActivityImportResponse(
     string Source,
     int ImportedCount,
     int SkippedCount);

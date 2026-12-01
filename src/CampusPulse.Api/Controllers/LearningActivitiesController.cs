@@ -30,10 +30,10 @@ public sealed class LearningActivitiesController(
         return Ok(activities.Select(ToResponse).ToArray());
     }
 
-    [HttpPost("import/simulated-canvas")]
-    public async Task<ActionResult<SimulatedCanvasImportResponse>> ImportSimulatedCanvas(
+    [HttpPost("import/simulated")]
+    public async Task<ActionResult<SimulatedActivityImportResponse>> ImportSimulated(
         Guid courseId,
-        SimulatedCanvasImportRequest request,
+        SimulatedActivityImportRequest request,
         CancellationToken cancellationToken)
     {
         if (!await courseAccess.CanAccessCourseAsync(courseId, User, cancellationToken))
@@ -41,22 +41,22 @@ public sealed class LearningActivitiesController(
             return NotFound();
         }
 
-        var items = request.Events.Select(activity => new CanvasActivityImportItem(
+        var items = request.Events.Select(activity => new SimulatedActivityImportItem(
             activity.StudentId!.Value,
             activity.ExternalEventId,
             activity.ActivityType,
             activity.ResourceTitle,
             activity.OccurredAtUtc!.Value)).ToArray();
 
-        var result = await store.ImportCanvasSimulationAsync(courseId, items, cancellationToken);
+        var result = await store.ImportSimulatedActivitiesAsync(courseId, items, cancellationToken);
         return result.Status switch
         {
-            CanvasActivityImportStatus.Imported => Ok(new SimulatedCanvasImportResponse(
-                LearningActivity.SimulatedCanvasSource,
+            SimulatedActivityImportStatus.Imported => Ok(new SimulatedActivityImportResponse(
+                LearningActivity.SimulationSource,
                 result.ImportedCount,
                 result.SkippedCount)),
-            CanvasActivityImportStatus.CourseNotFound => NotFound("Course was not found."),
-            CanvasActivityImportStatus.StudentNotEnrolled => Conflict(
+            SimulatedActivityImportStatus.CourseNotFound => NotFound("Course was not found."),
+            SimulatedActivityImportStatus.StudentNotEnrolled => Conflict(
                 $"Student {result.StudentId} is not enrolled in this course; no activities were imported."),
             _ => throw new InvalidOperationException($"Unexpected import status: {result.Status}.")
         };

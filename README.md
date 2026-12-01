@@ -6,7 +6,7 @@ CampusPulse is a learning project for an education-management API. It brings tog
 
 The .NET 10 API persists students, courses, enrolments, attendance, learning activities, engagement alerts, and adviser support cases in PostgreSQL through Entity Framework Core. Student numbers and course codes are trimmed and unique without regard to case. Attendance and activity records require a student to be enrolled in the course.
 
-Attendance is recorded once per student, course, and session date, using one of `Present`, `Absent`, `Late`, or `Excused`. The simulated Canvas importer accepts batches of fictional activity events, skips event IDs already imported for that course, and rejects a batch containing an unenrolled student without partially importing it. It does not connect to Canvas.
+Attendance is recorded once per student, course, and session date, using one of `Present`, `Absent`, `Late`, or `Excused`. The simulated learning-activity importer accepts batches of fictional activity events, skips event IDs already imported for that course, and rejects a batch containing an unenrolled student without partially importing it. It is not connected to an external learning-management system.
 
 Engagement evaluation applies two visible rules configured in `appsettings.json`: flag attendance below 75% when at least three non-excused sessions occurred in the last 30 days, and flag no recent activity when an enrolment is at least 14 days old and has no activity in that period. `Present` and `Late` count as attended; `Excused` sessions are excluded. Evaluation refreshes or resolves existing alerts rather than creating duplicate alerts. These alerts are support prompts for adviser review, not automated decisions about students.
 
@@ -20,7 +20,7 @@ Existing follow-up actions from before adviser attribution was added are labeled
 
 The database model includes a many-to-many student/course relationship through `Enrollment`, with composite keys and foreign keys. Schema changes are tracked as EF Core migrations and applied explicitly; the API does not change the database schema automatically at startup.
 
-The API uses an external OIDC/JWT issuer and authorizes `Staff` or `Administrator` roles from the configured role claim. Staff must be explicitly assigned to a course; unassigned staff cannot access that course. Global student management and course creation are administrator-only. Cognito access tokens must have `token_use=access`, the configured API audience, and the required API scope. It does not accept a Canvas browser session or use Canvas credentials. A real Canvas connector is still a future milestone. The API is not production-ready or suitable for real student data.
+The API uses an external OIDC/JWT issuer and authorizes `Staff` or `Administrator` roles from the configured role claim. Staff must be explicitly assigned to a course; unassigned staff cannot access that course. Global student management and course creation are administrator-only. Cognito access tokens must have `token_use=access`, the configured API audience, and the required API scope. Authentication is through the configured OIDC provider; the API is not connected to an external learning-management system. The API is not production-ready or suitable for real student data.
 
 Request logs include only the HTTP method, response status, and duration; request bodies, headers, bearer tokens, and URL paths are not logged. Production exceptions use generic Problem Details responses while server-side exception details remain in ASP.NET Core logs.
 
@@ -52,7 +52,7 @@ In the Development environment, the OpenAPI document is available at `/openapi/v
 
 The local connection string is configured in `src/CampusPulse.Api/appsettings.json` to match Compose's development-only credentials. Set `ConnectionStrings__CampusPulse` to override it. Never use the sample credentials or real student information outside local development.
 
-All controller routes except `/health/live` and `/health/ready` require a validated bearer token with `token_use=access`, the configured API scope, and a `Staff` or `Administrator` claim in `Authentication__RoleClaimType`. For Cognito, use the pool issuer as the authority and the resource-server identifier as the audience; request the API audience using OAuth resource binding. Production startup fails if the issuer, audience, required token use, or required scope is missing or the issuer is not HTTPS. Do not use the University Canvas sign-in URL as the API issuer unless your identity provider issues access tokens specifically for this API.
+All controller routes except `/health/live` and `/health/ready` require a validated bearer token with `token_use=access`, the configured API scope, and a `Staff` or `Administrator` claim in `Authentication__RoleClaimType`. For Cognito, use the pool issuer as the authority and the resource-server identifier as the audience; request the API audience using OAuth resource binding. Production startup fails if the issuer, audience, required token use, or required scope is missing or the issuer is not HTTPS. Do not use a university learning-management-system sign-in URL as the API issuer unless your identity provider issues access tokens specifically for this API.
 
 Administrators can grant or revoke course access with `PUT` or `DELETE /api/courses/{courseId}/staff-assignments/{staffSubject}`. The subject must match the staff member's validated `sub` claim. Course-specific reads and writes, including alerts and support cases, require an assignment. The `GET /api/students` and `GET /api/students/{id}` endpoints and student/course creation require an administrator.
 
@@ -115,7 +115,7 @@ Deployment is not configured until these resources and GitHub settings exist. Ke
 | `GET` | `/api/courses/{courseId}/attendance` | List attendance records for a course |
 | `POST` | `/api/courses/{courseId}/attendance` | Record a student's attendance |
 | `GET` | `/api/courses/{courseId}/activities` | List imported learning activities |
-| `POST` | `/api/courses/{courseId}/activities/import/simulated-canvas` | Import fictional Canvas-shaped activity events |
+| `POST` | `/api/courses/{courseId}/activities/import/simulated` | Import fictional learning-activity events |
 | `POST` | `/api/courses/{courseId}/engagement/evaluate` | Evaluate the configured engagement rules |
 | `GET` | `/health/live` | Check whether the API process is responsive |
 | `GET` | `/health/ready` | Check whether required dependencies are available |
