@@ -48,7 +48,7 @@ with os.fdopen(descriptor, "w", encoding="utf-8") as environment:
 PY
 
 cd /opt/campuspulse
-compose=(docker compose --env-file .env -f deploy/aws/compose.yaml --project-directory /opt/campuspulse)
+compose=(docker compose --project-name campuspulse --env-file .env -f deploy/aws/compose.yaml)
 "${compose[@]}" up -d postgres
 "${compose[@]}" --profile migrate run --rm migrate
 "${compose[@]}" up -d --build api caddy
